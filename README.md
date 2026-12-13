@@ -4,7 +4,7 @@
 
 ## 바로 사용하기
 
-소스를 빌드하지 않아도 됩니다. [Releases](https://github.com/minjoon-koo/keybst/releases)에서 `keybst.exe`를 받아 실행하세요.
+소스를 빌드하지 않아도 됩니다. [keybst 0.01](https://github.com/minjoon-koo/keybst/releases/download/v0.01/keybst.exe)에서 `keybst.exe`를 받아 실행하세요.
 
 대상 프로그램이 관리자 권한으로 켜져 있으면, keybst도 관리자 권한으로 실행해야 키가 들어갑니다.
 

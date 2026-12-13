@@ -41,6 +41,7 @@ using namespace std;
 #define IDC_APPLY_SET 50
 #define IDC_RELEASE_SET 51
 #define IDC_SAVE 52
+#define IDC_STATE 54
 #define TIMER_BOOST 1
 #define TIMER_MACRO 2
 #define WM_TRIGGER_EDGE (WM_APP + 1)
@@ -112,6 +113,8 @@ LRESULT CALLBACK PageProc(HWND page, UINT message, WPARAM wParam, LPARAM lParam)
 HWND hTextBar = NULL;
 HWND hHelp = NULL;
 HWND hSaveButton = NULL;
+HWND hStateBadge = NULL;
+HWND hOverlay = NULL;
 HWND hApplyKeyLabel = NULL;
 HWND hReleaseKeyLabel = NULL;
 HWND hSpeedCombo = NULL;
@@ -627,14 +630,15 @@ void MarkDirty() {
     }
 }
 
-void SaveProfile() {
-    if (gLoading) return;
+bool SaveProfile() {
+    if (gLoading) return false;
     if (!SaveProfileTo(ProfilePath())) {
         SetStatus(L"설정을 저장하지 못했습니다.");
-        return;
+        return false;
     }
     profileDirty = false;
     UpdateSaveButton();
+    return true;
 }
 
 bool ProfileSelfTest() {
@@ -960,7 +964,13 @@ void PulseHeldKey(int vk) {
     heldByUs.insert(vk);
 }
 
+void RefreshStateBadge() {
+    if (hStateBadge) InvalidateRect(hStateBadge, NULL, TRUE);
+    if (hOverlay) InvalidateRect(hOverlay, NULL, TRUE);
+}
+
 void RefreshStatus() {
+    RefreshStateBadge();
     if (capture == CaptureRecord) {
         SetStatus(L"녹화 중. 다시 누르면 저장되고, Esc는 취소합니다.");
         return;
@@ -982,11 +992,11 @@ void RefreshStatus() {
         return;
     }
     if (isBoostEnabled && !IsTargetForeground()) {
-        SetStatus(L"변경 내용 적용됨. 선택한 프로세스로 가면 동작합니다.");
+        SetStatus(L"ON  적용됨. 선택한 프로세스로 가면 동작합니다.");
         return;
     }
-    if (isBoostEnabled) SetStatus(L"변경 내용 적용됨");
-    else SetStatus(L"대기 중");
+    if (isBoostEnabled) SetStatus(L"ON  변경 내용 적용됨");
+    else SetStatus(L"OFF  대기 중");
 }
 
 void StopPlayback(bool updateUi) {
@@ -1253,6 +1263,11 @@ void ReleaseConfiguredChanges() {
     RefreshStatus();
 }
 
+void ToggleApplied() {
+    if (isBoostEnabled) ReleaseConfiguredChanges();
+    else ApplyConfiguredChanges();
+}
+
 void UpdateHotkeyLabels() {
     if (hApplyKeyLabel) SetWindowTextW(hApplyKeyLabel, VkLabel(applyVk).c_str());
     if (hReleaseKeyLabel) SetWindowTextW(hReleaseKeyLabel, VkLabel(releaseVk).c_str());
@@ -1306,7 +1321,7 @@ void HandleHardwareKey(int vk, bool released) {
         return;
     }
 
-    if (hTriggerHook && (IsHotkeyVk(vk) || (isBoostEnabled && IsTriggerVk(vk) && IsTargetForeground()))) return;
+    if (hTriggerHook && isBoostEnabled && IsTriggerVk(vk) && IsTargetForeground()) return;
 
     bool wasDown = physicalKeys.find(vk) != physicalKeys.end();
     if (released) {
@@ -1316,11 +1331,11 @@ void HandleHardwareKey(int vk, bool released) {
     else {
         physicalKeys.insert(vk);
     }
-    if (!hTriggerHook && !released && !wasDown && vk == applyVk) {
+    if (!released && !wasDown && vk == applyVk) {
         ApplyConfiguredChanges();
         return;
     }
-    if (!hTriggerHook && !released && !wasDown && vk == releaseVk) {
+    if (!released && !wasDown && vk == releaseVk) {
         ReleaseConfiguredChanges();
         return;
     }
@@ -1347,7 +1362,10 @@ LRESULT CALLBACK TriggerHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
                 bool wasDown = physicalKeys.find(vk) != physicalKeys.end();
                 if (released) physicalKeys.erase(vk);
                 else physicalKeys.insert(vk);
-                if (!released && !wasDown && hMain) PostMessageW(hMain, WM_HOTKEY_EDGE, (WPARAM)vk, 0);
+                if (!released && !wasDown) {
+                    isBoostEnabled = (vk == applyVk);
+                    if (hMain) PostMessageW(hMain, WM_HOTKEY_EDGE, (WPARAM)vk, 0);
+                }
                 return 1;
             }
             if (isBoostEnabled && IsTriggerVk(vk) && IsTargetForeground()) {
@@ -1387,7 +1405,17 @@ void OnRawInput(LPARAM lParam) {
     HandleHardwareKey(vk, (kb.Flags & RI_KEY_BREAK) != 0);
 }
 
+void KeepOverlayOnTop() {
+    if (!hOverlay) return;
+    ULONGLONG now = GetTickCount64();
+    static ULONGLONG last = 0;
+    if (now - last < 400) return;
+    last = now;
+    SetWindowPos(hOverlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 void OnBoostTimer() {
+    KeepOverlayOnTop();
     if (!isBoostEnabled || capture != CaptureNone || !IsTargetForeground()) {
         ReleaseHeldKeys();
         return;
@@ -1603,6 +1631,7 @@ void ShowTab(int index) {
         TabCtrl_SetCurSel(hTab, index);
         SetWindowPos(hTab, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+    if (hStateBadge) SetWindowPos(hStateBadge, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (hSaveButton) SetWindowPos(hSaveButton, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (hTextBar) SetWindowPos(hTextBar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
@@ -1619,7 +1648,7 @@ void AddListColumn(HWND list, int index, int width, const wchar_t* title) {
 
 void CreateControls(HWND hWnd, HINSTANCE instance) {
     hTab = CreateWindowW(WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        10, 6, 900, 28, hWnd, (HMENU)(INT_PTR)IDC_TAB, instance, NULL);
+        10, 6, 780, 28, hWnd, (HMENU)(INT_PTR)IDC_TAB, instance, NULL);
     SendMessageW(hTab, WM_SETFONT, (WPARAM)gFont, TRUE);
     TCITEMW tabItem;
     ZeroMemory(&tabItem, sizeof(tabItem));
@@ -1632,8 +1661,9 @@ void CreateControls(HWND hWnd, HINSTANCE instance) {
     TabCtrl_InsertItem(hTab, 2, &tabItem);
 
     gTrackTab = -1;
-    hSaveButton = MakeControl(hWnd, instance, L"BUTTON", L"저장됨", BS_PUSHBUTTON, 920, 6, 88, 26, IDC_SAVE);
-    hTextBar = MakeControl(hWnd, instance, L"EDIT", L"대기 중", WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, 16, 528, 992, 26, IDC_STATUS);
+    hStateBadge = MakeControl(hWnd, instance, L"BUTTON", L"OFF", BS_OWNERDRAW, 800, 6, 108, 26, IDC_STATE);
+    hSaveButton = MakeControl(hWnd, instance, L"BUTTON", L"저장됨", BS_PUSHBUTTON, 916, 6, 92, 26, IDC_SAVE);
+    hTextBar = MakeControl(hWnd, instance, L"EDIT", L"OFF  대기 중", WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, 16, 528, 992, 26, IDC_STATUS);
 
     gTrackTab = 0;
     AddKeyGroup(hWnd, L"동작", 16, 312, 992, 200);
@@ -1832,6 +1862,18 @@ void DrawButton(HWND button, DRAWITEMSTRUCT* dis) {
     if (oldFont) SelectObject(hdc, oldFont);
 }
 
+void DrawStateBadge(DRAWITEMSTRUCT* dis) {
+    bool on = isBoostEnabled;
+    HBRUSH brush = CreateSolidBrush(on ? RGB(46, 160, 90) : RGB(170, 64, 64));
+    FillRect(dis->hDC, &dis->rcItem, brush);
+    DeleteObject(brush);
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, RGB(255, 255, 255));
+    HFONT oldFont = gFont ? (HFONT)SelectObject(dis->hDC, gFont) : NULL;
+    DrawTextW(dis->hDC, on ? L"ON" : L"OFF", -1, (RECT*)&dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (oldFont) SelectObject(dis->hDC, oldFont);
+}
+
 void EnsureBoostTimer() {
     if (!hMain) return;
     KillTimer(hMain, TIMER_BOOST);
@@ -1991,7 +2033,9 @@ void HandleCommand(HWND hWnd, WPARAM wParam, LPARAM lParam) {
         else if (id == IDC_DELAY_DOWN) NudgeSelectedDelay(-10);
         else if (id == IDC_DELAY_UP) NudgeSelectedDelay(10);
         else if (id == IDC_EVENT_DELETE) DeleteSelectedEvents();
-        else if (id == IDC_SAVE) SaveProfile();
+        else if (id == IDC_SAVE) {
+            if (SaveProfile()) ApplyConfiguredChanges();
+        }
         return;
     }
     if (code == LBN_DBLCLK && id == IDC_PROC_LIST) AddSelectedProcess();
@@ -2032,6 +2076,83 @@ void HandleCommand(HWND hWnd, WPARAM wParam, LPARAM lParam) {
     }
 }
 
+LRESULT CALLBACK OverlayProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    static bool moved = false;
+    static POINT down = {};
+    switch (message) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN:
+        moved = false;
+        down.x = (short)LOWORD(lParam);
+        down.y = (short)HIWORD(lParam);
+        SetCapture(hwnd);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (GetCapture() == hwnd) {
+            int dx = (short)LOWORD(lParam) - down.x;
+            int dy = (short)HIWORD(lParam) - down.y;
+            if (abs(dx) > 4 || abs(dy) > 4) moved = true;
+            if (moved) {
+                RECT wr;
+                GetWindowRect(hwnd, &wr);
+                SetWindowPos(hwnd, HWND_TOPMOST, wr.left + dx, wr.top + dy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (GetCapture() == hwnd) ReleaseCapture();
+        if (!moved) ToggleApplied();
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH brush = CreateSolidBrush(isBoostEnabled ? RGB(36, 150, 78) : RGB(168, 58, 58));
+        FillRect(hdc, &rc, brush);
+        DeleteObject(brush);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        HFONT oldFont = gFont ? (HFONT)SelectObject(hdc, gFont) : NULL;
+        DrawTextW(hdc, isBoostEnabled ? L"ON" : L"OFF", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (oldFont) SelectObject(hdc, oldFont);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default:
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+}
+
+void CreateOverlay(HINSTANCE instance) {
+    WNDCLASS wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = OverlayProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursor(NULL, IDC_HAND);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = L"KeybstOverlay";
+    RegisterClass(&wc);
+
+    const int width = 132;
+    const int height = 56;
+    int x = GetSystemMetrics(SM_CXSCREEN) - width - 28;
+    int y = 72;
+    hOverlay = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+        L"KeybstOverlay", L"ON/OFF",
+        WS_POPUP | WS_VISIBLE,
+        x, y, width, height, NULL, NULL, instance, NULL);
+    if (!hOverlay) return;
+    SetLayeredWindowAttributes(hOverlay, 0, 176, LWA_ALPHA);
+    HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1, 18, 18);
+    SetWindowRgn(hOverlay, region, TRUE);
+    SetWindowPos(hOverlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     if (wcsstr(GetCommandLineW(), L"--self-test") != NULL) {
         return ProfileSelfTest() ? 0 : 1;
@@ -2061,7 +2182,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     pageClass.lpszClassName = L"KeybstPage";
     RegisterClass(&pageClass);
 
-    HWND hWnd = CreateWindowW(wc.lpszClassName, L"Boost Key",
+    HWND hWnd = CreateWindowW(wc.lpszClassName, L"Boost Key 0.01",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE | WS_CLIPCHILDREN,
         80, 40, 1040, 620, NULL, NULL, hInstance, NULL);
     if (hWnd == NULL) {
@@ -2106,6 +2227,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             MessageBoxW(hWnd, L"매크로 트리거 키를 막을 수 없습니다.", L"Error", MB_ICONERROR | MB_OK);
         }
         LoadProfile();
+        CreateOverlay(instance);
         RefreshProcessCache();
         FillProcessList();
         EnsureBoostTimer();
@@ -2150,7 +2272,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_DRAWITEM: {
         DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
-        if (buttonKeys.find(dis->hwndItem) != buttonKeys.end()) DrawButton(dis->hwndItem, dis);
+        if (dis->hwndItem == hStateBadge) DrawStateBadge(dis);
+        else if (buttonKeys.find(dis->hwndItem) != buttonKeys.end()) DrawButton(dis->hwndItem, dis);
         return TRUE;
     }
     case WM_DESTROY:
@@ -2161,6 +2284,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         KillTimer(hWnd, TIMER_BOOST);
         ForceReleaseActiveKeys();
         if (profileDirty) SaveProfile();
+        if (hOverlay) DestroyWindow(hOverlay);
         RemoveTriggerHook();
         UnregisterKeyboardSink();
         if (gFont) DeleteObject(gFont);

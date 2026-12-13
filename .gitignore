@@ -1,0 +1,22 @@
+# Visual Studio
+.vs/
+*.user
+
+# 빌드 결과
+x64/
+x86/
+[Dd]ebug/
+[Rr]elease/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.iobj
+*.ipdb
+*.idb
+*.res
+*.pch
+*.tlog
+*.recipe
+*.log
+*.lastbuildstate
